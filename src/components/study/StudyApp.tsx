@@ -18,6 +18,7 @@ import {
   LogOut,
   Repeat,
   Search,
+  Share2,
   ShieldCheck,
   Volume2,
   X,
@@ -30,6 +31,17 @@ import {
   OX_QUESTIONS,
 } from "@/data";
 import { GLOSSARY_MAP } from "@/data/glossary";
+import {
+  buildEffortReportText,
+  loadSession,
+  loadStore,
+  recordLocalAttempt,
+  saveSession,
+  summarizeStoredStudent,
+  toggleLocalLearnedTerm,
+  type StoredStudent,
+} from "@/lib/local-store";
+import { getLast7JstDates } from "@/lib/metrics";
 import { extractTermKeys, toPlainSpeechText } from "@/lib/text-helper";
 import {
   CATEGORY_ID_LABELS,
@@ -42,17 +54,6 @@ import { WeekEffortDots } from "@/components/study/WeekEffortDots";
 import { BilingualManual } from "@/components/study/BilingualManual";
 
 type MainTab = "home" | "ox" | "past" | "guide";
-
-interface StudyStateResponse {
-  role: "ADMIN" | "STUDENT";
-  displayName: string;
-  loginId: string;
-  summary: StudentSummary;
-  correctKeys: string[];
-  wrongKeys: string[];
-  learnedTermKeys: string[];
-  customQuestions: PastQuestion[];
-}
 
 function speakJapanese(text: string, rate = 1.0) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -74,13 +75,12 @@ function shuffleArray<T>(items: T[]): T[] {
 
 export function StudyApp() {
   const router = useRouter();
-  const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
   const [role, setRole] = useState<"ADMIN" | "STUDENT">("STUDENT");
+  const [activeStudent, setActiveStudent] = useState<StoredStudent | null>(null);
   const [summary, setSummary] = useState<StudentSummary | null>(null);
-  const [correctKeys, setCorrectKeys] = useState<Set<string>>(new Set());
-  const [wrongKeys, setWrongKeys] = useState<Set<string>>(new Set());
-  const [learnedTerms, setLearnedTerms] = useState<Set<string>>(new Set());
   const [customQuestions, setCustomQuestions] = useState<PastQuestion[]>([]);
+  const [toast, setToast] = useState<string | null>(null);
 
   const [tab, setTab] = useState<MainTab>("home");
   const [guideSub, setGuideSub] = useState<"manual" | "glossary">("manual");
@@ -88,7 +88,7 @@ export function StudyApp() {
   const [alwaysShowId, setAlwaysShowId] = useState(false);
   const [activeTermKey, setActiveTermKey] = useState<string | null>(null);
 
-  // 〇× session state
+  // 〇× session
   const [oxFilter, setOxFilter] = useState<"RANDOM10" | "ALL" | "WRONG">("RANDOM10");
   const [oxQueue, setOxQueue] = useState<OxQuestion[]>([]);
   const [oxIndex, setOxIndex] = useState(0);
@@ -97,10 +97,9 @@ export function StudyApp() {
   const [oxSessionCorrect, setOxSessionCorrect] = useState(0);
   const [oxFinished, setOxFinished] = useState(false);
 
-  // Past exam session state
-  const [pastRoundFilter, setPastRoundFilter] = useState<"ALL" | "38" | "37" | "36" | "CUSTOM">("ALL");
+  // Past exam session
+  const [pastRoundFilter, setPastRoundFilter] = useState<"ALL" | "38" | "37" | "36" | "CUSTOM">("38");
   const [pastPartFilter, setPastPartFilter] = useState<"ALL" | "Aパート" | "Bパート" | "Cパート" | "WRONG">("ALL");
-  const [pastCategoryFilter, setPastCategoryFilter] = useState<string>("すべて");
   const [pastQueue, setPastQueue] = useState<PastQuestion[]>([]);
   const [pastIndex, setPastIndex] = useState(0);
   const [pastSelected, setPastSelected] = useState<number | null>(null);
@@ -108,50 +107,112 @@ export function StudyApp() {
   const [pastSessionCorrect, setPastSessionCorrect] = useState(0);
   const [pastFinished, setPastFinished] = useState(false);
 
-  // Glossary state
+  // Glossary
   const [glossarySearch, setGlossarySearch] = useState("");
   const [glossaryCat, setGlossaryCat] = useState("すべて");
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2600);
+  };
+
+  const syncFromStore = useCallback(() => {
+    const session = loadSession();
+    if (!session) {
+      router.replace("/login/");
+      return;
+    }
+    const store = loadStore();
+    setRole(session.role);
+    setCustomQuestions(store.customQuestions || []);
+
+    if (session.role === "STUDENT" && session.studentId) {
+      const stu = store.students.find((s) => s.id === session.studentId) || null;
+      if (!stu || !stu.isActive) {
+        saveSession(null);
+        router.replace("/login/");
+        return;
+      }
+      setActiveStudent({ ...stu });
+      setSummary(summarizeStoredStudent(stu));
+    } else {
+      setActiveStudent(null);
+      setSummary({
+        id: "admin-preview",
+        loginId: session.loginId,
+        displayName: `${session.displayName}（プレビュー）`,
+        unit: "管理者モード",
+        targetExam: "確認用",
+        isActive: true,
+        cheerMessageJa: null,
+        cheerMessageId: null,
+        cheerFrom: null,
+        cheerUpdatedAt: null,
+        streakDays: 0,
+        lastStudyDate: null,
+        activeDays7: 0,
+        weeklyQuestions: 0,
+        todayCount: 0,
+        dailyCounts: getLast7JstDates().map((d) => ({ ...d, count: 0 })),
+        totalAttempts: 0,
+        totalCorrect: 0,
+        accuracy: 0,
+        pastSolved: 0,
+        pastCorrect: 0,
+        oxSolved: 0,
+        oxCorrect: 0,
+        wrongCount: 0,
+        learnedTermsCount: 0,
+        weakestCategory: "なし",
+        categoryStats: [],
+        effortRank: { grade: "B", label: "プレビュー", detail: "管理者プレビュー" },
+        daysSinceLastStudy: null,
+      });
+    }
+    setReady(true);
+  }, [router]);
+
+  useEffect(() => {
+    syncFromStore();
+  }, [syncFromStore]);
 
   const allPastQuestions = useMemo(
     () => [...BUILTIN_PAST_QUESTIONS, ...customQuestions],
     [customQuestions]
   );
 
-  const fetchStudyState = useCallback(async () => {
-    try {
-      const res = await fetch("/api/study/state", { cache: "no-store" });
-      if (res.status === 401) {
-        router.push("/login");
-        return;
-      }
-      if (!res.ok) return;
-      const data: StudyStateResponse = await res.json();
-      setRole(data.role);
-      setSummary(data.summary);
-      setCorrectKeys(new Set(data.correctKeys));
-      setWrongKeys(new Set(data.wrongKeys));
-      setLearnedTerms(new Set(data.learnedTermKeys));
-      setCustomQuestions(data.customQuestions || []);
-    } finally {
-      setLoading(false);
+  const correctKeys = useMemo(() => {
+    const s = new Set<string>();
+    if (!activeStudent) return s;
+    for (const p of Object.values(activeStudent.progresses)) {
+      if (p.isCorrect) s.add(p.questionKey);
     }
-  }, [router]);
+    return s;
+  }, [activeStudent]);
 
-  useEffect(() => {
-    fetchStudyState();
-  }, [fetchStudyState]);
+  const wrongKeys = useMemo(() => {
+    const s = new Set<string>();
+    if (!activeStudent) return s;
+    for (const p of Object.values(activeStudent.progresses)) {
+      if (!p.isCorrect) s.add(p.questionKey);
+    }
+    return s;
+  }, [activeStudent]);
+
+  const learnedTerms = useMemo(
+    () => new Set(activeStudent?.learnedTerms || []),
+    [activeStudent]
+  );
 
   const startOxSession = useCallback(
     (mode: "RANDOM10" | "ALL" | "WRONG") => {
       setOxFilter(mode);
-      let list: OxQuestion[];
-      if (mode === "WRONG") {
-        list = OX_QUESTIONS.filter((q) => wrongKeys.has(q.id));
-      } else if (mode === "RANDOM10") {
-        list = shuffleArray(OX_QUESTIONS).slice(0, 10);
-      } else {
-        list = [...OX_QUESTIONS];
-      }
+      const list =
+        mode === "WRONG"
+          ? OX_QUESTIONS.filter((q) => wrongKeys.has(q.id))
+          : mode === "RANDOM10"
+          ? shuffleArray(OX_QUESTIONS).slice(0, 10)
+          : [...OX_QUESTIONS];
       setOxQueue(list);
       setOxIndex(0);
       setOxSelected(null);
@@ -167,8 +228,7 @@ export function StudyApp() {
   const buildPastQueue = useCallback(
     (
       roundF: "ALL" | "38" | "37" | "36" | "CUSTOM",
-      partF: "ALL" | "Aパート" | "Bパート" | "Cパート" | "WRONG",
-      catF: string
+      partF: "ALL" | "Aパート" | "Bパート" | "Cパート" | "WRONG"
     ) => {
       let list = [...allPastQuestions];
       if (roundF === "38") list = list.filter((q) => q.examRound === 38);
@@ -182,13 +242,8 @@ export function StudyApp() {
         list = list.filter((q) => q.part === partF);
       }
 
-      if (catF !== "すべて") {
-        list = list.filter((q) => q.category === catF);
-      }
-
       setPastRoundFilter(roundF);
       setPastPartFilter(partF);
-      setPastCategoryFilter(catF);
       setPastQueue(list);
       setPastIndex(0);
       setPastSelected(null);
@@ -200,62 +255,45 @@ export function StudyApp() {
   );
 
   useEffect(() => {
-    if (!loading && pastQueue.length === 0 && allPastQuestions.length > 0) {
-      buildPastQueue("38", "ALL", "すべて");
+    if (ready && pastQueue.length === 0 && allPastQuestions.length > 0) {
+      buildPastQueue("38", "ALL");
     }
-    if (!loading && oxQueue.length === 0) {
+    if (ready && oxQueue.length === 0) {
       setOxQueue(shuffleArray(OX_QUESTIONS).slice(0, 10));
     }
-  }, [loading, allPastQuestions.length, pastQueue.length, oxQueue.length, buildPastQueue]);
+  }, [ready, allPastQuestions.length, pastQueue.length, oxQueue.length, buildPastQueue]);
 
-  async function recordAttempt(params: {
+  function handleRecordAttempt(params: {
     questionKey: string;
     mode: "PAST" | "OX";
     category: string;
     isCorrect: boolean;
   }) {
-    // 画面を即時更新（楽観的UI）
-    setCorrectKeys((prev) => {
-      const next = new Set(prev);
-      if (params.isCorrect) next.add(params.questionKey);
-      else next.delete(params.questionKey);
-      return next;
-    });
-    setWrongKeys((prev) => {
-      const next = new Set(prev);
-      if (params.isCorrect) next.delete(params.questionKey);
-      else next.add(params.questionKey);
-      return next;
-    });
-
-    await fetch("/api/study/attempt", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    });
-    // 努力ヒートマップや連続日数を最新化
-    fetchStudyState();
+    if (!activeStudent) return;
+    recordLocalAttempt(activeStudent.id, params);
+    syncFromStore();
   }
 
-  async function toggleLearnedTerm(termKey: string) {
-    const nextLearned = !learnedTerms.has(termKey);
-    setLearnedTerms((prev) => {
-      const next = new Set(prev);
-      if (nextLearned) next.add(termKey);
-      else next.delete(termKey);
-      return next;
-    });
-    await fetch("/api/study/term", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ termKey, learned: nextLearned }),
-    });
+  function handleToggleTerm(termKey: string) {
+    if (!activeStudent) return;
+    toggleLocalLearnedTerm(activeStudent.id, termKey);
+    syncFromStore();
   }
 
-  async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/login");
-    router.refresh();
+  function handleShareReport() {
+    if (!activeStudent) return;
+    const text = buildEffortReportText(activeStudent);
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(text);
+      notify("学習報告をコピーしました！LINE等で管理者へ送ってください");
+    } else {
+      window.prompt("以下をコピーして管理者へ送ってください", text);
+    }
+  }
+
+  function handleLogout() {
+    saveSession(null);
+    router.push("/login/");
   }
 
   const pastWrongCount = useMemo(
@@ -266,12 +304,10 @@ export function StudyApp() {
     () => OX_QUESTIONS.filter((q) => wrongKeys.has(q.id)).length,
     [wrongKeys]
   );
-
   const glossaryCategories = useMemo(
     () => ["すべて", ...Array.from(new Set(GLOSSARY_TERMS.map((t) => t.category)))],
     []
   );
-
   const filteredGlossary = useMemo(() => {
     const q = glossarySearch.trim().toLowerCase();
     return GLOSSARY_TERMS.filter((t) => {
@@ -288,10 +324,10 @@ export function StudyApp() {
 
   const activeTerm = activeTermKey ? GLOSSARY_MAP[activeTermKey] : null;
 
-  if (loading || !summary) {
+  if (!ready || !summary) {
     return (
       <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
-        学習データを読み込み中...
+        読み込み中...
       </div>
     );
   }
@@ -301,6 +337,12 @@ export function StudyApp() {
 
   return (
     <div className="max-w-lg mx-auto min-h-screen flex flex-col bg-[#f6f9f8]">
+      {toast && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-slate-900 text-white text-xs font-bold shadow-lg whitespace-nowrap">
+          {toast}
+        </div>
+      )}
+
       {/* Slim Single-Row Header */}
       <header className="sticky top-0 z-30 bg-[#f6f9f8]/95 backdrop-blur border-b border-slate-200/80 px-4 py-3">
         <div className="flex items-center justify-between gap-2">
@@ -324,9 +366,7 @@ export function StudyApp() {
                 type="button"
                 onClick={() => setShowRuby((v) => !v)}
                 className={`px-2.5 py-1 rounded-full text-xs font-bold transition-colors cursor-pointer ${
-                  showRuby
-                    ? "bg-teal-700 text-white"
-                    : "text-slate-500 hover:text-slate-800"
+                  showRuby ? "bg-teal-700 text-white" : "text-slate-500"
                 }`}
               >
                 ルビ
@@ -335,9 +375,7 @@ export function StudyApp() {
                 type="button"
                 onClick={() => setAlwaysShowId((v) => !v)}
                 className={`px-2.5 py-1 rounded-full text-xs font-bold transition-colors cursor-pointer ${
-                  alwaysShowId
-                    ? "bg-teal-700 text-white"
-                    : "text-slate-500 hover:text-slate-800"
+                  alwaysShowId ? "bg-teal-700 text-white" : "text-slate-500"
                 }`}
               >
                 ID
@@ -346,9 +384,9 @@ export function StudyApp() {
 
             {role === "ADMIN" && (
               <Link
-                href="/admin"
+                href="/admin/"
                 className="p-2 rounded-full bg-teal-50 text-teal-800 border border-teal-200 hover:bg-teal-100"
-                title="管理者画面へ戻る"
+                title="管理画面へ戻る"
               >
                 <ShieldCheck className="w-4 h-4" />
               </Link>
@@ -366,7 +404,6 @@ export function StudyApp() {
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="flex-1 px-4 pt-4 pb-24 space-y-5">
         {/* ================= HOME TAB ================= */}
         {tab === "home" && (
@@ -394,13 +431,10 @@ export function StudyApp() {
               </section>
             )}
 
-            {/* Hero Daily Effort Card */}
             <section className="rounded-3xl bg-white border border-slate-200/80 p-5 shadow-xs space-y-4">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <p className="text-xs text-slate-500">
-                    Selamat belajar! 今日の目標
-                  </p>
+                  <p className="text-xs text-slate-500">Selamat belajar! 今日の目標</p>
                   <h2 className="text-xl font-bold text-slate-900 mt-0.5">
                     今日 <span className="text-teal-700 tabular-nums">{summary.todayCount}</span> / {dailyGoal} 問
                   </h2>
@@ -430,7 +464,7 @@ export function StudyApp() {
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-slate-100 space-y-2">
+              <div className="pt-3 border-t border-slate-100 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-slate-500">
                     直近7日間のがんばり（解答数）
@@ -440,10 +474,20 @@ export function StudyApp() {
                   </span>
                 </div>
                 <WeekEffortDots dailyCounts={summary.dailyCounts} compact />
+
+                {activeStudent && (
+                  <button
+                    type="button"
+                    onClick={handleShareReport}
+                    className="w-full mt-2 py-2.5 px-3.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-teal-100 cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    今日の頑張りを管理者へ報告（LINE等で送る用コピー）
+                  </button>
+                )}
               </div>
             </section>
 
-            {/* Primary Learning Menus */}
             <section className="space-y-3">
               <div className="flex items-center justify-between px-1">
                 <h3 className="text-xs font-bold text-slate-500">
@@ -480,7 +524,7 @@ export function StudyApp() {
               <button
                 type="button"
                 onClick={() => {
-                  buildPastQueue("38", "ALL", "すべて");
+                  buildPastQueue("38", "ALL");
                   setTab("past");
                 }}
                 className="w-full p-4 rounded-2xl bg-white border border-slate-200/80 shadow-xs flex items-center justify-between gap-3 hover:border-teal-500 transition-colors cursor-pointer"
@@ -508,7 +552,7 @@ export function StudyApp() {
                   type="button"
                   disabled={pastWrongCount === 0}
                   onClick={() => {
-                    buildPastQueue("ALL", "WRONG", "すべて");
+                    buildPastQueue("ALL", "WRONG");
                     setTab("past");
                   }}
                   className={`p-4 rounded-2xl bg-white border border-slate-200/80 text-left space-y-2 transition-colors ${
@@ -555,7 +599,7 @@ export function StudyApp() {
           </>
         )}
 
-        {/* ================= O/X QUIZ TAB ================= */}
+        {/* ================= O/X TAB ================= */}
         {tab === "ox" && (
           <section className="space-y-4">
             <div className="flex gap-1.5 overflow-x-auto pb-0.5">
@@ -696,7 +740,7 @@ export function StudyApp() {
                           setOxSelected(true);
                           const ok = q.answer === true;
                           if (ok) setOxSessionCorrect((c) => c + 1);
-                          recordAttempt({
+                          handleRecordAttempt({
                             questionKey: q.id,
                             mode: "OX",
                             category: q.category,
@@ -726,7 +770,7 @@ export function StudyApp() {
                           setOxSelected(false);
                           const ok = q.answer === false;
                           if (ok) setOxSessionCorrect((c) => c + 1);
-                          recordAttempt({
+                          handleRecordAttempt({
                             questionKey: q.id,
                             mode: "OX",
                             category: q.category,
@@ -757,11 +801,7 @@ export function StudyApp() {
                             isCorrect ? "text-emerald-700" : "text-rose-600"
                           }`}
                         >
-                          {isCorrect ? (
-                            <Check className="w-4 h-4" />
-                          ) : (
-                            <X className="w-4 h-4" />
-                          )}
+                          {isCorrect ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
                           {isCorrect
                             ? "正解！ Benar sekali!"
                             : `正解は「${q.answer ? "〇" : "×"}」`}
@@ -804,10 +844,9 @@ export function StudyApp() {
           </section>
         )}
 
-        {/* ================= OFFICIAL PAST EXAM TAB ================= */}
+        {/* ================= PAST EXAM TAB ================= */}
         {tab === "past" && (
           <section className="space-y-4">
-            {/* Compact Filter Chips */}
             <div className="space-y-2">
               <div className="flex gap-1.5 overflow-x-auto pb-0.5">
                 {(
@@ -824,7 +863,7 @@ export function StudyApp() {
                   <button
                     key={key}
                     type="button"
-                    onClick={() => buildPastQueue(key, pastPartFilter, pastCategoryFilter)}
+                    onClick={() => buildPastQueue(key, pastPartFilter)}
                     className={`whitespace-nowrap px-3 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
                       pastRoundFilter === key
                         ? "bg-teal-700 text-white"
@@ -849,7 +888,7 @@ export function StudyApp() {
                   <button
                     key={key}
                     type="button"
-                    onClick={() => buildPastQueue(pastRoundFilter, key, pastCategoryFilter)}
+                    onClick={() => buildPastQueue(pastRoundFilter, key)}
                     className={`whitespace-nowrap px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                       pastPartFilter === key
                         ? "bg-slate-900 text-white"
@@ -869,7 +908,7 @@ export function StudyApp() {
                 </p>
                 <button
                   type="button"
-                  onClick={() => buildPastQueue("38", "ALL", "すべて")}
+                  onClick={() => buildPastQueue("38", "ALL")}
                   className="px-4 py-2.5 rounded-xl bg-teal-700 text-white text-xs font-bold cursor-pointer"
                 >
                   第38回 全125問を表示
@@ -893,7 +932,7 @@ export function StudyApp() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => buildPastQueue(pastRoundFilter, pastPartFilter, pastCategoryFilter)}
+                  onClick={() => buildPastQueue(pastRoundFilter, pastPartFilter)}
                   className="w-full py-3 rounded-xl bg-teal-700 text-white font-bold text-sm cursor-pointer"
                 >
                   もう一度解く
@@ -912,7 +951,6 @@ export function StudyApp() {
 
                 return (
                   <div className="space-y-4">
-                    {/* Question Card */}
                     <div className="rounded-3xl bg-white border border-slate-200/80 p-5 shadow-xs space-y-4">
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -975,7 +1013,6 @@ export function StudyApp() {
                         />
                       </div>
 
-                      {/* Detected Glossary Chips for instant Bahasa Indonesia help */}
                       {detectedTerms.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-1">
                           <span className="text-xs text-slate-400">重要語:</span>
@@ -993,7 +1030,6 @@ export function StudyApp() {
                       )}
                     </div>
 
-                    {/* 5 Choices */}
                     <div className="space-y-2.5">
                       {q.choices.map((choice, idx) => {
                         const isRightChoice = q.answerIndices.includes(idx);
@@ -1024,7 +1060,7 @@ export function StudyApp() {
                               setPastSelected(idx);
                               const ok = q.answerIndices.includes(idx);
                               if (ok) setPastSessionCorrect((c) => c + 1);
-                              recordAttempt({
+                              handleRecordAttempt({
                                 questionKey: q.id,
                                 mode: "PAST",
                                 category: q.category,
@@ -1052,7 +1088,6 @@ export function StudyApp() {
                       })}
                     </div>
 
-                    {/* Feedback & Indonesian Key Point */}
                     {answered && (
                       <div className="rounded-3xl bg-white border border-slate-200 p-5 shadow-xs space-y-3.5">
                         <div className="flex items-center justify-between gap-2">
@@ -1061,20 +1096,12 @@ export function StudyApp() {
                               isCorrect ? "text-emerald-700" : "text-rose-600"
                             }`}
                           >
-                            {isCorrect ? (
-                              <Check className="w-4 h-4" />
-                            ) : (
-                              <X className="w-4 h-4" />
-                            )}
+                            {isCorrect ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
                             {isCorrect
                               ? "正解！ Benar!"
-                              : `正解は ${q.answerIndices
-                                  .map((i) => `${i + 1}番`)
-                                  .join("・")}`}
+                              : `正解は ${q.answerIndices.map((i) => `${i + 1}番`).join("・")}`}
                           </span>
-                          <span className="text-xs text-slate-400">
-                            解説はアプリ独自
-                          </span>
+                          <span className="text-xs text-slate-400">解説はアプリ独自</span>
                         </div>
 
                         {q.pointId && (
@@ -1115,15 +1142,12 @@ export function StudyApp() {
                             }}
                             className="flex-1 py-3 rounded-xl bg-teal-700 text-white font-bold text-sm cursor-pointer"
                           >
-                            {pastIndex + 1 < pastQueue.length
-                              ? "次の問題へ →"
-                              : "結果を見る"}
+                            {pastIndex + 1 < pastQueue.length ? "次の問題へ →" : "結果を見る"}
                           </button>
                         </div>
                       </div>
                     )}
 
-                    {/* Quick Jump & Source Attribution */}
                     {!answered && (
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <button
@@ -1147,9 +1171,7 @@ export function StudyApp() {
                           type="button"
                           disabled={pastIndex + 1 >= pastQueue.length}
                           onClick={() =>
-                            setPastIndex((i) =>
-                              Math.min(pastQueue.length - 1, i + 1)
-                            )
+                            setPastIndex((i) => Math.min(pastQueue.length - 1, i + 1))
                           }
                           className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 disabled:opacity-40 cursor-pointer"
                         >
@@ -1184,9 +1206,7 @@ export function StudyApp() {
                 type="button"
                 onClick={() => setGuideSub("manual")}
                 className={`py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  guideSub === "manual"
-                    ? "bg-teal-700 text-white"
-                    : "text-slate-500"
+                  guideSub === "manual" ? "bg-teal-700 text-white" : "text-slate-500"
                 }`}
               >
                 学習マニュアル • Panduan
@@ -1195,9 +1215,7 @@ export function StudyApp() {
                 type="button"
                 onClick={() => setGuideSub("glossary")}
                 className={`py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  guideSub === "glossary"
-                    ? "bg-teal-700 text-white"
-                    : "text-slate-500"
+                  guideSub === "glossary" ? "bg-teal-700 text-white" : "text-slate-500"
                 }`}
               >
                 介護用語帳 ({GLOSSARY_TERMS.length}語)
@@ -1205,17 +1223,12 @@ export function StudyApp() {
             </div>
 
             {guideSub === "manual" ? (
-              <BilingualManual
-                showRuby={showRuby}
-                onSelectTerm={setActiveTermKey}
-              />
+              <BilingualManual showRuby={showRuby} onSelectTerm={setActiveTermKey} />
             ) : (
               <div className="space-y-3">
                 <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-slate-800">
-                      介護専門用語ミニ辞書
-                    </span>
+                    <span className="font-bold text-slate-800">介護専門用語ミニ辞書</span>
                     <span className="font-bold text-teal-700">
                       覚えた {learnedTerms.size} / {GLOSSARY_TERMS.length}
                     </span>
@@ -1260,16 +1273,12 @@ export function StudyApp() {
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <span className="text-xs text-slate-400">
-                              {t.category}
-                            </span>
+                            <span className="text-xs text-slate-400">{t.category}</span>
                             <div className="flex items-baseline gap-2 flex-wrap">
                               <span className="text-base font-bold text-slate-900">
                                 {t.ja}
                               </span>
-                              <span className="text-xs text-slate-500">
-                                {t.reading}
-                              </span>
+                              <span className="text-xs text-slate-500">{t.reading}</span>
                             </div>
                             <p className="text-xs font-bold text-teal-700 mt-0.5">
                               {t.id}
@@ -1285,7 +1294,7 @@ export function StudyApp() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => toggleLearnedTerm(t.key)}
+                              onClick={() => handleToggleTerm(t.key)}
                               className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer ${
                                 learned
                                   ? "bg-emerald-600 text-white"
@@ -1312,11 +1321,8 @@ export function StudyApp() {
         )}
       </main>
 
-      {/* Fixed Mobile Bottom Navigation */}
-      <nav
-        className="fixed bottom-0 left-0 right-0 z-40"
-        aria-label="ボトムナビゲーション"
-      >
+      {/* Fixed Mobile Bottom Nav */}
+      <nav className="fixed bottom-0 left-0 right-0 z-40" aria-label="ボトムナビゲーション">
         <div className="max-w-lg mx-auto bg-white/95 backdrop-blur border-t border-slate-200/80 px-2 py-1.5">
           <div className="grid grid-cols-4 gap-1">
             {(
@@ -1351,7 +1357,7 @@ export function StudyApp() {
         </div>
       </nav>
 
-      {/* Tappable Term Dictionary Modal */}
+      {/* Tappable Term Modal */}
       {activeTerm && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4 bg-black/45 backdrop-blur-xs"
@@ -1381,9 +1387,7 @@ export function StudyApp() {
             </div>
 
             <div className="p-4 rounded-2xl bg-slate-50 space-y-2">
-              <p className="text-xs font-semibold text-slate-400">
-                Bahasa Indonesia
-              </p>
+              <p className="text-xs font-semibold text-slate-400">Bahasa Indonesia</p>
               <p className="text-sm font-bold text-teal-700">{activeTerm.id}</p>
               <p className="text-xs text-slate-800 leading-relaxed pt-2 border-t border-slate-200">
                 {activeTerm.descJa}

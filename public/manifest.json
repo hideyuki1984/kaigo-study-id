@@ -2,14 +2,15 @@
   "name": "Kaigo Study ID — 介護福祉士 受験対策",
   "short_name": "Kaigo Study",
   "description": "インドネシア出身の特定技能スタッフ向け 介護福祉士国家試験 受験対策アプリ",
-  "start_url": "/",
+  "start_url": "/kaigo-study-id/",
+  "scope": "/kaigo-study-id/",
   "display": "standalone",
-  "background_color": "#f8faf9",
+  "background_color": "#f6f9f8",
   "theme_color": "#0f766e",
   "lang": "ja",
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "/kaigo-study-id/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

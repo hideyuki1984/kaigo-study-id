@@ -1,47 +1,59 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertCircle, BookOpenCheck, Lock, LogIn } from "lucide-react";
+import {
+  AlertCircle,
+  BookOpenCheck,
+  CheckCircle2,
+  Lock,
+  LogIn,
+} from "lucide-react";
+import {
+  applyInviteToken,
+  authenticateLocal,
+  DEFAULT_ADMIN_ID,
+  DEFAULT_ADMIN_PASSWORD,
+  loadSession,
+} from "@/lib/local-store";
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const nextPath = searchParams.get("next");
 
   const [loginId, setLoginId] = useState("");
   const [password, setPassword] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
 
-  async function handleSubmit(e: React.FormEvent) {
+  useEffect(() => {
+    const inviteToken = searchParams.get("invite");
+    if (inviteToken) {
+      const applied = applyInviteToken(inviteToken);
+      if (applied) {
+        setLoginId(applied.loginId);
+        setInviteNotice(
+          `${applied.displayName} さんのアカウントをこの端末に登録しました！管理者から伝えられたパスワードを入力してログインしてください。`
+        );
+      }
+      return;
+    }
+
+    const existing = loadSession();
+    if (existing) {
+      router.replace(existing.role === "ADMIN" ? "/admin/" : "/");
+    }
+  }, [searchParams, router]);
+
+  function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setErrorMessage(null);
-    setIsSubmitting(true);
-
-    try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ loginId, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMessage(data.error ?? "ログインに失敗しました。");
-        return;
-      }
-
-      const safeNext =
-        nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
-          ? nextPath
-          : data.redirectTo || "/";
-      router.push(safeNext);
-      router.refresh();
-    } catch {
-      setErrorMessage("通信エラーが発生しました。再度お試しください。");
-    } finally {
-      setIsSubmitting(false);
+    const result = authenticateLocal(loginId, password);
+    if (!result.ok) {
+      setErrorMessage(result.error);
+      return;
     }
+    router.push(result.session.role === "ADMIN" ? "/admin/" : "/");
   }
 
   return (
@@ -59,15 +71,22 @@ function LoginForm() {
           </p>
         </div>
 
-        <div className="rounded-3xl bg-white border border-slate-200/80 p-6 sm:p-8 shadow-sm space-y-6">
+        <div className="rounded-3xl bg-white border border-slate-200/80 p-6 sm:p-8 shadow-sm space-y-5">
           <div className="space-y-1">
             <h2 className="text-lg font-bold text-slate-900">
               ログイン / Masuk
             </h2>
             <p className="text-xs text-slate-500 leading-relaxed">
-              受講生は管理者から受け取ったID・パスワードを入力してください。管理者はケアプラン作成と同じID・パスワードでログインできます。
+              受講生・管理者どちらも同じ画面からログインできます。
             </p>
           </div>
+
+          {inviteNotice && (
+            <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+              <span>{inviteNotice}</span>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {errorMessage && (
@@ -94,7 +113,7 @@ function LoginForm() {
                 required
                 value={loginId}
                 onChange={(e) => setLoginId(e.target.value)}
-                placeholder="例：sari01 / staff"
+                placeholder="例：sari01 / admin"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-sm text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none transition-colors"
               />
             </div>
@@ -120,17 +139,26 @@ function LoginForm() {
 
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="w-full rounded-xl bg-teal-700 py-3.5 px-4 text-sm font-bold text-white shadow-sm hover:bg-teal-800 disabled:opacity-60 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full rounded-xl bg-teal-700 py-3.5 px-4 text-sm font-bold text-white shadow-sm hover:bg-teal-800 transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               <LogIn className="h-4 w-4" />
-              {isSubmitting ? "確認中 / Memeriksa..." : "ログインする / Masuk"}
+              ログインする / Masuk
             </button>
           </form>
 
-          <div className="flex items-center justify-center gap-1.5 pt-2 border-t border-slate-100 text-xs text-slate-400">
-            <Lock className="h-3.5 w-3.5" />
-            <span>受講生アカウントは管理者画面から発行・再設定できます</span>
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/70 p-3.5 space-y-1.5 text-xs text-slate-600">
+            <p className="font-bold text-slate-800 flex items-center gap-1.5">
+              <Lock className="h-3.5 w-3.5 text-teal-700" />
+              初回ログイン情報（管理画面で変更できます）
+            </p>
+            <p>
+              管理者：ID <code className="font-mono font-bold text-slate-900">{DEFAULT_ADMIN_ID}</code> ／ PW{" "}
+              <code className="font-mono font-bold text-slate-900">{DEFAULT_ADMIN_PASSWORD}</code>
+            </p>
+            <p>
+              体験用受講生：ID <code className="font-mono font-bold text-slate-900">sari01</code> ／ PW{" "}
+              <code className="font-mono font-bold text-slate-900">sari1234</code>
+            </p>
           </div>
         </div>
       </div>
