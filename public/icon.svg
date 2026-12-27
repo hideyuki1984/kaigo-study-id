@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0f766e"/>
+  <rect x="76" y="76" width="360" height="360" rx="76" fill="none" stroke="#99f6e4" stroke-width="18" opacity="0.45"/>
+  <text x="256" y="310" font-family="sans-serif" font-size="220" font-weight="800" fill="#ffffff" text-anchor="middle">介</text>
+  <text x="256" y="405" font-family="sans-serif" font-size="54" font-weight="700" fill="#ccfbf1" text-anchor="middle" letter-spacing="4">STUDY ID</text>
+</svg>

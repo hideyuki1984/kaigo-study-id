@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: "BIZ UDPGothic", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", "Meiryo", sans-serif;
+}
+
+@layer base {
+  html {
+    font-size: 16px;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #f6f9f8;
+    color: #0f172a;
+    font-family: var(--font-sans);
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+ruby rt {
+  font-size: 0.64em;
+  color: #64748b;
+  font-weight: 400;
+}
+
+.hide-ruby rt {
+  display: none;
+}
+
+.term-highlight {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 2px;
+  text-decoration-color: #0f766e;
+  border-radius: 4px;
+  padding: 0 2px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.term-highlight:hover {
+  background-color: #ccfbf1;
+}

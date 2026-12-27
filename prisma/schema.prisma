@@ -1,0 +1,96 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// 1. 受講生アカウント（管理者がID・パスワードを発行＆再設定）
+model Student {
+  id             String   @id @default(cuid())
+  loginId        String   @unique
+  passwordHash   String
+  displayName    String
+  unit           String   @default("未設定")
+  targetExam     String   @default("第39回受験予定")
+  isActive       Boolean  @default(true)
+
+  // 管理者からの応援メッセージ（受講生ホーム画面に表示）
+  cheerMessageJa String?
+  cheerMessageId String?
+  cheerFrom      String?
+  cheerUpdatedAt DateTime?
+
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  attempts       StudyAttempt[]
+  progresses     QuestionProgress[]
+  learnedTerms   LearnedTerm[]
+}
+
+// 2. 日々の学習履歴（1問解答ごとに記録 → 7日間ヒートマップ・連続日数・努力ランクの根拠）
+model StudyAttempt {
+  id          String   @id @default(cuid())
+  studentId   String
+  student     Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  questionKey String   // 例: "38-3", "ox-1"
+  mode        String   // "PAST" | "OX"
+  category    String
+  isCorrect   Boolean
+  studyDate   String   // JST基準 "YYYY-MM-DD"
+  answeredAt  DateTime @default(now())
+
+  @@index([studentId, studyDate])
+  @@index([studentId, answeredAt])
+}
+
+// 3. 問題ごとの最新定着状況（苦手問題リスト・正答数管理）
+model QuestionProgress {
+  id             String   @id @default(cuid())
+  studentId      String
+  student        Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  questionKey    String
+  mode           String   // "PAST" | "OX"
+  category       String
+  isCorrect      Boolean
+  attemptCount   Int      @default(1)
+  wrongCount     Int      @default(0)
+  lastAnsweredAt DateTime @default(now())
+
+  @@unique([studentId, questionKey])
+  @@index([studentId, isCorrect])
+}
+
+// 4. 覚えた介護専門用語
+model LearnedTerm {
+  id        String   @id @default(cuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  termKey   String
+  createdAt DateTime @default(now())
+
+  @@unique([studentId, termKey])
+}
+
+// 5. 管理者が追加・インポートした公式過去問（第39回以降も自由に追加可能）
+model CustomQuestion {
+  id                String   @id @default(cuid())
+  questionKey       String   @unique
+  examRound         Int
+  examLabel         String
+  part              String
+  number            Int
+  category          String
+  caseText          String?
+  questionText      String
+  choicesJson       String   // JSON string of string[5]
+  answerIndicesJson String   // JSON string of number[] (0-based)
+  pointId           String?
+  createdAt         DateTime @default(now())
+}
